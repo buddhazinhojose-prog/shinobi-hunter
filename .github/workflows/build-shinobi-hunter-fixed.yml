@@ -1,0 +1,87 @@
+name: Build Shinobi Hunter
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Extract/locate the project BEFORE setting up Java.
+      # Do not enable setup-java's Gradle cache here: the wrapper may be inside the ZIP.
+      - name: Locate project or extract ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -f "build.gradle" ]; then
+            PROJECT_DIR="$GITHUB_WORKSPACE"
+          else
+            ZIP_FILE="$(find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -iname '*.zip' -print -quit)"
+            if [ -z "$ZIP_FILE" ]; then
+              echo "::error::Nenhum build.gradle ou arquivo ZIP foi encontrado no repositório."
+              exit 1
+            fi
+
+            mkdir -p "$GITHUB_WORKSPACE/extracted"
+            unzip -oq "$ZIP_FILE" -d "$GITHUB_WORKSPACE/extracted"
+
+            BUILD_FILE="$(find "$GITHUB_WORKSPACE/extracted" -type f -name build.gradle -print -quit)"
+            if [ -z "$BUILD_FILE" ]; then
+              echo "::error::O ZIP foi extraído, mas não contém build.gradle."
+              exit 1
+            fi
+            PROJECT_DIR="$(dirname "$BUILD_FILE")"
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Projeto localizado em: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
+
+      - name: Set up Java 8
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+
+      - name: Verify original Forge configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          test -f build.gradle
+          grep -q 'ForgeGradle:2.3' build.gradle
+          grep -q '1.12.2-14.23.5.2847' build.gradle
+          grep -q 'snapshot_20171003' build.gradle
+          echo "Configuração original do Shinobi Hunter confirmada."
+
+      - name: Build with the project's Gradle wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          if [ ! -f gradlew ]; then
+            echo "::error::Não encontrei gradlew na pasta do projeto. O ZIP precisa incluir o Gradle Wrapper."
+            exit 1
+          fi
+          chmod +x gradlew
+          ./gradlew --no-daemon clean build
+
+      - name: Upload compiled JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: shinobi-hunter-forge-1.12.2
+          path: ${{ env.PROJECT_DIR }}/build/libs/*.jar
+          if-no-files-found: error
+          retention-days: 14
